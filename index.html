@@ -1,0 +1,573 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Taal in Blokjes Converter</title>
+  
+  <!-- Laad React en Tailwind in via veilige CDN's -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    /* Reset voor iframe randen op platformen zoals Wix */
+    body { margin: 0; padding: 0; background-color: #f8fafc; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useMemo, useRef } = React;
+
+    // --- Inladen van PDF en Word (Mammoth) bibliotheken ---
+    const loadMammoth = () => {
+      return new Promise((resolve, reject) => {
+        if (window.mammoth) return resolve(window.mammoth);
+        const script = document.createElement('script');
+        script.src = "https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js";
+        script.onload = () => resolve(window.mammoth);
+        script.onerror = () => reject(new Error("Failed to load Mammoth.js"));
+        document.head.appendChild(script);
+      });
+    };
+
+    const loadPdfJs = () => {
+      return new Promise((resolve, reject) => {
+        if (window['pdfjs-dist/build/pdf']) return resolve(window['pdfjs-dist/build/pdf']);
+        const script = document.createElement('script');
+        script.src = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
+        script.onload = () => {
+          const pdfjsLib = window['pdfjs-dist/build/pdf'];
+          pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+          resolve(pdfjsLib);
+        };
+        script.onerror = () => reject(new Error("Failed to load PDF.js"));
+        document.head.appendChild(script);
+      });
+    };
+
+    const extractTextFromPdf = async (arrayBuffer) => {
+      const pdfjsLib = await loadPdfJs();
+      const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+      let fullText = '';
+      for (let i = 1; i <= pdf.numPages; i++) {
+        const page = await pdf.getPage(i);
+        const textContent = await page.getTextContent();
+        const pageText = textContent.items.map(item => item.str).join(' ');
+        fullText += pageText + '\n';
+      }
+      return fullText;
+    };
+
+    // --- Taalkundig Algoritme ---
+    const parseDutchWord = (originalWord) => {
+      const tokens = [];
+      let i = 0;
+      const cleanWord = originalWord.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+      const len = cleanWord.length;
+
+      const isVowel = (char) => 'aeiouy'.includes(char);
+      const isConsonant = (char) => 'bcdfghjklmnpqrstvwxz'.includes(char);
+
+      // Uitzonderingen Schwa
+      const exactSchwaWords = ['de', 'het', 'een', 'te', 'me', 'je', 'we', 'ze'];
+      if (exactSchwaWords.includes(cleanWord)) {
+         let j = 0;
+         while(j < len) {
+             if (cleanWord.substring(j, j+2) === 'ee' && cleanWord === 'een') {
+                 tokens.push({ text: originalWord.substring(j, j+2), type: 'schwa' });
+                 j += 2;
+             } else if (cleanWord[j] === 'e') {
+                 tokens.push({ text: originalWord.substring(j, j+1), type: 'schwa' });
+                 j++;
+             } else if (isConsonant(cleanWord[j])) {
+                 tokens.push({ text: originalWord.substring(j, j+1), type: 'consonant' });
+                 j++;
+             } else {
+                 tokens.push({ text: originalWord.substring(j, j+1), type: 'none' });
+                 j++;
+             }
+         }
+         return tokens;
+      }
+
+      while (i < len) {
+        if (i + 4 <= len) {
+          const sub4 = cleanWord.substring(i, i + 4);
+          if (['eeuw', 'ieuw'].includes(sub4)) {
+            tokens.push({ text: originalWord.substring(i, i + 4), type: 'underlined' });
+            i += 4; continue;
+          }
+          if (sub4 === 'schr') {
+            tokens.push({ text: originalWord.substring(i, i + 4), type: 'consonant' });
+            i += 4; continue;
+          }
+        }
+
+        if (i + 3 <= len) {
+          const sub3 = cleanWord.substring(i, i + 3);
+          if (['aai', 'ooi', 'oei'].includes(sub3)) {
+            tokens.push({ text: originalWord.substring(i, i + 3), type: 'underlined' });
+            i += 3; continue;
+          }
+          if (sub3 === 'sch') {
+            tokens.push({ text: originalWord.substring(i, i + 3), type: 'consonant' });
+            i += 3; continue;
+          }
+        }
+
+        if (i + 2 <= len) {
+          const sub2 = cleanWord.substring(i, i + 2);
+          if (sub2 === 'uw') {
+            tokens.push({ text: originalWord.substring(i, i + 2), type: 'underlined' });
+            i += 2; continue;
+          }
+          if (['au', 'ou', 'ei', 'ij', 'ui', 'oe', 'eu', 'ie'].includes(sub2)) {
+            // Controleer op -lijk achtervoegsel
+            if (sub2 === 'ij' && i >= 1 && cleanWord.substring(i - 1).startsWith('lijk')) {
+              const stressedEnds = ['gelijk', 'blijk', 'slijk'];
+              let isStressed = false;
+              for (let end of stressedEnds) {
+                if (cleanWord.includes(end)) isStressed = true;
+              }
+              if (cleanWord === 'lijk' || cleanWord === 'lijken' || cleanWord === 'lijke') isStressed = true;
+              
+              if (!isStressed) {
+                tokens.push({ text: originalWord.substring(i, i + 2), type: 'schwa' });
+                i += 2; continue;
+              }
+            }
+            tokens.push({ text: originalWord.substring(i, i + 2), type: 'diphthong' });
+            i += 2; continue;
+          }
+          if (['aa', 'ee', 'oo', 'uu'].includes(sub2)) {
+            tokens.push({ text: originalWord.substring(i, i + 2), type: 'long' });
+            i += 2; continue;
+          }
+          if (['ch', 'ng', 'nk'].includes(sub2)) {
+            tokens.push({ text: originalWord.substring(i, i + 2), type: 'consonant' });
+            i += 2; continue;
+          }
+        }
+
+        if (cleanWord[i] === 'e') {
+          let isSchwa = false;
+          if (i === 1 && len > 3) {
+            if (cleanWord.startsWith('be') || cleanWord.startsWith('ge')) {
+              const exceptions = ['beter', 'bezem', 'beker', 'bever', 'beest', 'geven', 'gevel', 'geest', 'geeuw'];
+              if (!exceptions.some(exc => cleanWord.startsWith(exc))) isSchwa = true;
+            } else if (cleanWord.startsWith('te')) {
+              const tePrefixes = ['terug', 'terech', 'teveel', 'tekort', 'tevred', 'tegemoet', 'tegelijk', 'tezam', 'teverg', 'teweeg', 'tenzij', 'teneind'];
+              if (tePrefixes.some(prefix => cleanWord.startsWith(prefix))) isSchwa = true;
+            }
+          }
+          if (i === 2 && cleanWord.startsWith('ver') && len > 4) isSchwa = true;
+
+          if (cleanWord.endsWith('etje')) {
+            if (i === len - 4 || i === len - 1) isSchwa = true;
+          } else if (i >= len - 2 && ['en', 'er', 'el', 'em', 'es'].includes(cleanWord.substring(i, i + 2))) {
+            if (len > 3 && i > 1) isSchwa = true;
+          }
+
+          if (i === len - 1) isSchwa = true; 
+
+          if (isSchwa) {
+            tokens.push({ text: originalWord.substring(i, i + 1), type: 'schwa' });
+            i++; continue;
+          }
+        }
+
+        if ('aeiouy'.includes(cleanWord[i])) {
+          // Controleer op -ig achtervoegsel
+          if (cleanWord[i] === 'i' && i >= 2 && cleanWord.substring(i).startsWith('ig')) {
+            const rem = cleanWord.substring(i + 2);
+            if (['', 'e', 'en', 'er', 'este', 'ste', 'heid'].includes(rem)) {
+              tokens.push({ text: originalWord.substring(i, i + 1), type: 'schwa' });
+              i++; continue;
+            }
+          }
+
+          let isOpen = false;
+          let nextVowelIndex = -1;
+          for (let j = i + 1; j < len; j++) {
+              if ('aeiouy'.includes(cleanWord[j])) {
+                  nextVowelIndex = j;
+                  break;
+              }
+          }
+
+          if (nextVowelIndex !== -1) {
+              const intervening = cleanWord.substring(i + 1, nextVowelIndex);
+              isOpen = intervening.length <= 1;
+          } else {
+              isOpen = i + 1 === len;
+          }
+
+          tokens.push({ text: originalWord.substring(i, i + 1), type: isOpen ? 'long' : 'short' });
+          i++; continue;
+        }
+
+        if (isConsonant(cleanWord[i])) {
+          tokens.push({ text: originalWord.substring(i, i + 1), type: 'consonant' });
+          i++; continue;
+        }
+
+        tokens.push({ text: originalWord.substring(i, i + 1), type: 'none' });
+        i++;
+      }
+      return tokens;
+    };
+
+    const parseText = (text) => {
+      const segments = text.split(/([a-zA-ZÀ-ÿ]+)/);
+      return segments.map((segment, index) => {
+        if (/[a-zA-ZÀ-ÿ]+/.test(segment)) {
+          return { id: index, isWord: true, tokens: parseDutchWord(segment) };
+        } else {
+          return { id: index, isWord: false, text: segment };
+        }
+      });
+    };
+
+    const DEFAULT_TEXT = "Welkom bij de Taal in Blokjes-app van Nieuwkomersschool West Betuwe!\nJe kunt hier zelf een tekst typen, plakken of een bestand (Word/TXT/PDF) uploaden. De woorden worden automatisch geanalyseerd en gekleurd op basis van de open en gesloten lettergrepen, tweeklanken en de stomme e.\n\nTestwoorden: aardig, moeilijk, aai, leeuw, duw.";
+
+    function App() {
+      const [inputText, setInputText] = useState(DEFAULT_TEXT);
+      const [filters, setFilters] = useState({ short: true, long: true, diphthong: true, underlined: true, consonant: true, schwa: true });
+      const [isLoading, setIsLoading] = useState(false);
+      const [copySuccess, setCopySuccess] = useState(false);
+      const [overrides, setOverrides] = useState({});
+      const [activeTokenMenu, setActiveTokenMenu] = useState(null);
+      const [logoError, setLogoError] = useState(false);
+      const [history, setHistory] = useState(() => {
+        try {
+          const saved = localStorage.getItem('taalInBlokjesHistory');
+          return saved ? JSON.parse(saved) : [];
+        } catch (e) {
+          return [];
+        }
+      });
+      const fileInputRef = useRef(null);
+      const resultRef = useRef(null);
+
+      const parsedSegments = useMemo(() => parseText(inputText), [inputText]);
+
+      useEffect(() => { setOverrides({}); }, [inputText]);
+
+      useEffect(() => {
+        try {
+          localStorage.setItem('taalInBlokjesHistory', JSON.stringify(history));
+        } catch (e) {
+          console.error("Kon archief niet opslaan", e);
+        }
+      }, [history]);
+
+      const saveToHistory = (textToSave) => {
+        const trimmed = textToSave.trim();
+        if (!trimmed || trimmed === DEFAULT_TEXT.trim()) return;
+
+        setHistory(prev => {
+          if (prev.length > 0 && prev[0].text === trimmed) return prev;
+          const newItem = {
+            id: Date.now(),
+            text: trimmed,
+            preview: trimmed.substring(0, 45) + (trimmed.length > 45 ? '...' : ''),
+            date: new Date().toLocaleString('nl-NL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+          };
+          return [newItem, ...prev.filter(item => item.text !== trimmed)].slice(0, 10);
+        });
+      };
+
+      const handleFilterChange = (filterName) => {
+        setFilters((prev) => ({ ...prev, [filterName]: !prev[filterName] }));
+      };
+
+      const handleFileUpload = async (event) => {
+        const file = event.target.files[0];
+        if (!file) return;
+
+        setIsLoading(true);
+        try {
+          if (file.name.toLowerCase().endsWith('.txt')) {
+            const text = await file.text();
+            setInputText(text);
+            saveToHistory(text);
+          } else if (file.name.toLowerCase().endsWith('.docx')) {
+            const mammoth = await loadMammoth();
+            const arrayBuffer = await file.arrayBuffer();
+            const result = await mammoth.extractRawText({ arrayBuffer });
+            setInputText(result.value);
+            saveToHistory(result.value);
+          } else if (file.name.toLowerCase().endsWith('.pdf')) {
+            const arrayBuffer = await file.arrayBuffer();
+            const text = await extractTextFromPdf(arrayBuffer);
+            setInputText(text);
+            saveToHistory(text);
+          } else {
+            alert("Dit bestandstype wordt niet ondersteund. Gebruik .txt, .docx of .pdf, of plak de tekst handmatig.");
+          }
+        } catch (error) {
+          console.error("Fout bij inlezen bestand:", error);
+          alert("Er ging iets mis bij het inlezen van het bestand.");
+        } finally {
+          setIsLoading(false);
+          if (fileInputRef.current) fileInputRef.current.value = '';
+        }
+      };
+
+      const getTokenStyle = (type, tokenText) => {
+        if (!filters[type]) return {};
+        const baseStyle = { display: 'inline-block', padding: '1px 3px', margin: '0 1px', borderRadius: '3px', fontWeight: '500', lineHeight: '1', whiteSpace: 'pre-wrap' };
+
+        switch (type) {
+          case 'short': return { ...baseStyle, backgroundColor: '#4ade80', color: '#000', borderBottom: '2px solid #16a34a' };
+          case 'long': return { ...baseStyle, backgroundColor: '#fde047', color: '#000', borderBottom: '2px solid #eab308' };
+          case 'diphthong': return { ...baseStyle, backgroundColor: '#f87171', color: '#000', borderBottom: '2px solid #dc2626' };
+          case 'underlined': return { ...baseStyle, textDecoration: 'underline', textUnderlineOffset: '3px', color: '#000' };
+          case 'consonant': return { ...baseStyle, backgroundColor: '#93c5fd', color: '#000', borderBottom: '2px solid #3b82f6' };
+          case 'schwa': return { ...baseStyle, backgroundColor: '#fb923c', color: '#000', borderBottom: '2px solid #ea580c' };
+          default: return {};
+        }
+      };
+
+      const getTokenClasses = (type) => {
+        if (!filters[type]) return "text-gray-800";
+        return "transition-colors duration-200";
+      };
+
+      const handleCopy = () => {
+        if (!resultRef.current) return;
+        const range = document.createRange();
+        range.selectNode(resultRef.current);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        
+        try {
+          document.execCommand('copy');
+          setCopySuccess(true);
+          setTimeout(() => setCopySuccess(false), 3000);
+        } catch (err) {
+          console.error('Kon niet kopiëren: ', err);
+        }
+        selection.removeAllRanges();
+      };
+
+      return (
+        <div className="min-h-screen bg-slate-50 text-slate-800 font-sans pb-10">
+          <header className="bg-white border-b border-slate-200 shadow-sm print:hidden">
+            <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-4 sm:gap-6">
+                {!logoError ? (
+                  // Logo src: Verwijs dit op je eigen website naar de juiste afbeelding URL!
+                  <img src="Logo Nieuwkomersschool_logo_HOR_RGB.png" alt="Logo Nieuwkomersschool West Betuwe" className="h-10 sm:h-12 object-contain" onError={() => setLogoError(true)} />
+                ) : (
+                  <div className="flex flex-col justify-center">
+                    <span className="text-[#5282b0] font-bold text-lg leading-tight font-serif">Nieuwkomersschool</span>
+                    <span className="text-[#c72730] font-medium text-sm leading-tight">West Betuwe</span>
+                  </div>
+                )}
+                <div className="hidden sm:block h-10 w-px bg-slate-200"></div>
+                <div className="flex items-center space-x-3">
+                  <div className="flex space-x-1 items-center">
+                    <div className="w-4 h-4 rounded bg-green-400"></div>
+                    <div className="w-4 h-4 rounded bg-yellow-300"></div>
+                    <div className="w-4 h-4 rounded bg-red-400"></div>
+                    <div className="w-4 h-4 rounded bg-transparent border-b-2 border-slate-800"></div>
+                    <div className="w-4 h-4 rounded bg-blue-300"></div>
+                  </div>
+                  <h1 className="text-xl font-bold text-slate-800">Taal in Blokjes Converter</h1>
+                </div>
+              </div>
+              <div className="flex items-center space-x-3 self-end sm:self-auto">
+                <button onClick={handleCopy} className="flex items-center space-x-2 px-4 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-md transition-colors text-sm font-medium">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+                  <span>{copySuccess ? 'Gekopieerd!' : 'Kopieer voor Docs'}</span>
+                </button>
+                <button onClick={() => window.print()} className="flex items-center space-x-2 px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-md transition-colors text-sm font-medium">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="6 9 6 2 18 2 18 9"></polyline><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path><rect x="6" y="14" width="12" height="8"></rect></svg>
+                  <span>Opslaan / Printen</span>
+                </button>
+              </div>
+            </div>
+          </header>
+
+          <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+            <div className="flex flex-col lg:flex-row gap-8">
+              <div className="w-full lg:w-1/3 flex flex-col space-y-6 print:hidden">
+                <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-5">
+                  <h2 className="text-sm font-bold text-slate-500 uppercase tracking-wider mb-4">Klank Filters</h2>
+                  <div className="space-y-3">
+                    {Object.entries({
+                      short: { color: 'bg-green-400 border-green-500', label: 'Korte klinkers (a, e, i, o, u)' },
+                      long: { color: 'bg-yellow-300 border-yellow-400', label: 'Lange klinkers (aa, a, ee, e)' },
+                      diphthong: { color: 'bg-red-400 border-red-500', label: 'Tweeklanken (ie, oe, ui, ou)' },
+                      underlined: { color: 'bg-transparent border-transparent border-b-2 border-b-slate-800', label: 'Streepje (aai, ooi, oei, eeuw, ieuw, uw)' },
+                      consonant: { color: 'bg-blue-300 border-blue-400', label: 'Medeklinkers (b, d, sch, ng)' },
+                      schwa: { color: 'bg-orange-400 border-orange-500', label: 'Stomme e (be-, -ig, -lijk)' }
+                    }).map(([key, { color, label }]) => (
+                      <label key={key} className="flex items-center space-x-3 cursor-pointer group">
+                        <input type="checkbox" checked={filters[key]} onChange={() => handleFilterChange(key)} className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
+                        <span className="flex items-center space-x-2">
+                          <span className={`inline-block w-4 h-4 rounded-sm border ${color}`}></span>
+                          <span className="text-sm font-medium group-hover:text-black">{label}</span>
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-5 flex-1 flex flex-col">
+                  <div className="flex justify-between items-end mb-4">
+                    <h2 className="text-sm font-bold text-slate-500 uppercase tracking-wider">Tekst Invoer</h2>
+                    <div className="relative">
+                      <input type="file" accept=".txt,.docx,.pdf" onChange={handleFileUpload} ref={fileInputRef} className="hidden" id="file-upload" />
+                      <label htmlFor="file-upload" className="flex items-center space-x-1 text-sm text-blue-600 bg-blue-50 hover:bg-blue-100 px-3 py-1.5 rounded-md cursor-pointer transition-colors">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+                        <span>Bestand...</span>
+                      </label>
+                    </div>
+                  </div>
+
+                  {isLoading && (
+                    <div className="absolute inset-0 bg-white/50 flex items-center justify-center z-10">
+                      <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
+                    </div>
+                  )}
+
+                  <textarea
+                    value={inputText}
+                    onChange={(e) => setInputText(e.target.value)}
+                    onFocus={() => { if (inputText === DEFAULT_TEXT) setInputText(''); }}
+                    onBlur={() => { 
+                      if (inputText.trim() === '') setInputText(DEFAULT_TEXT); 
+                      else saveToHistory(inputText);
+                    }}
+                    placeholder="Typ of plak hier je tekst... of upload direct een Word, TXT of PDF bestand."
+                    className="w-full flex-1 min-h-[300px] p-4 bg-slate-50 border border-slate-200 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent resize-none font-medium text-slate-700 outline-none"
+                  />
+                  <p className="text-xs text-slate-400 mt-3 text-center">Word, Tekst en PDF bestanden worden lokaal verwerkt.</p>
+                </div>
+
+                {/* Archief Sectie */}
+                {history.length > 0 && (
+                  <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-5 print:hidden">
+                    <div className="flex justify-between items-center mb-4">
+                      <h2 className="text-sm font-bold text-slate-500 uppercase tracking-wider">Archief (Laatste 10)</h2>
+                      <button onClick={() => setHistory([])} className="text-xs text-red-500 hover:text-red-700 font-medium">Wis alles</button>
+                    </div>
+                    <ul className="space-y-2">
+                      {history.map(item => (
+                        <li key={item.id} className="flex justify-between items-center group bg-slate-50 hover:bg-slate-100 p-2 rounded border border-slate-100 transition-colors">
+                          <button 
+                            onClick={() => setInputText(item.text)}
+                            className="text-left text-sm text-slate-600 hover:text-blue-700 truncate flex-1 pr-2"
+                            title="Klik om deze tekst opnieuw te laden"
+                          >
+                            <span className="text-xs font-semibold text-slate-400 mr-2 border-r border-slate-300 pr-2">{item.date}</span>
+                            {item.preview}
+                          </button>
+                          <button 
+                            onClick={() => setHistory(prev => prev.filter(h => h.id !== item.id))}
+                            className="text-slate-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity ml-2 p-1"
+                            title="Verwijder uit archief"
+                          >
+                            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+
+              <div className="w-full lg:w-2/3 print:w-full print:m-0">
+                <div className="bg-white rounded-xl shadow-sm border border-slate-200 min-h-[600px] p-8 print:shadow-none print:border-none print:p-0">
+                  <h2 className="text-sm font-bold text-slate-500 uppercase tracking-wider mb-6 print:hidden">Resultaat</h2>
+                  <div ref={resultRef} className="leading-[2.5] tracking-wide break-words max-w-none" style={{ fontFamily: "'Verdana', sans-serif", fontSize: "18pt" }}>
+                    {parsedSegments.map((segment) => {
+                      if (!segment.isWord) {
+                        let t = segment.text;
+                        // 1. Leestekens gevolgd door witruimte (of aan het einde) worden een witregel
+                        t = t.replace(/([.!?]+)[\t ]+/g, '$1\n\n');
+                        t = t.replace(/([.!?]+)$/g, '$1\n\n');
+                        // 2. Bestaande enters (nieuwe regels) worden dubbele enters (witregel)
+                        t = t.replace(/\n/g, '\n\n');
+                        // 3. Voorkom enorme gaten: limiteer het aantal enters achter elkaar tot maximaal 2
+                        t = t.replace(/\n{3,}/g, '\n\n');
+                        // 4. Resterende enkele spaties worden 3 spaties (ruimte tussen woorden)
+                        t = t.replace(/ /g, '   ');
+                        return <span key={segment.id} className="whitespace-pre-wrap">{t}</span>;
+                      }
+                      
+                      return (
+                        <span key={segment.id} className="inline-block">
+                          {segment.tokens.map((token, index) => {
+                            const idKey = `${segment.id}-${index}`;
+                            const effectiveType = overrides[idKey] || token.type;
+                            const isLast = index === segment.tokens.length - 1;
+                            
+                            return (
+                              <React.Fragment key={idKey}>
+                                <span 
+                                  className={`${getTokenClasses(effectiveType)} cursor-pointer hover:ring-2 hover:ring-blue-400 transition-all`}
+                                  style={getTokenStyle(effectiveType, token.text)}
+                                  title="Klik om klankkleur aan te passen"
+                                  onClick={(e) => {
+                                    const rect = e.target.getBoundingClientRect();
+                                    const menuLeft = Math.min(rect.left, window.innerWidth - 280);
+                                    setActiveTokenMenu({ idKey, top: rect.bottom + 4, left: Math.max(10, menuLeft) });
+                                  }}
+                                >
+                                  {token.text}
+                                </span>
+                                {/* 3. Klanken: 1 spatie tussen elke klank binnen een woord */}
+                                {!isLast && <span className="whitespace-pre"> </span>}
+                              </React.Fragment>
+                            );
+                          })}
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </main>
+
+          {activeTokenMenu && (
+            <>
+              <div className="fixed inset-0 z-40" onClick={() => setActiveTokenMenu(null)}></div>
+              <div className="fixed z-50 bg-white border border-slate-200 shadow-xl rounded-lg p-2 flex gap-1" style={{ top: activeTokenMenu.top, left: activeTokenMenu.left }}>
+                {[
+                  { type: 'short', label: 'Kort', bg: 'bg-green-400', border: 'border-green-600' },
+                  { type: 'long', label: 'Lang', bg: 'bg-yellow-300', border: 'border-yellow-500' },
+                  { type: 'diphthong', label: 'Twee', bg: 'bg-red-400', border: 'border-red-600' },
+                  { type: 'underlined', label: 'Streep', bg: 'bg-transparent', border: 'border-transparent border-b-2 border-b-slate-800' },
+                  { type: 'consonant', label: 'Mede', bg: 'bg-blue-300', border: 'border-blue-400' },
+                  { type: 'schwa', label: 'Stom', bg: 'bg-orange-400', border: 'border-orange-600' },
+                  { type: 'none', label: 'Geen', bg: 'bg-slate-100', border: 'border-slate-300' },
+                ].map((opt) => (
+                  <button
+                    key={opt.type}
+                    onClick={() => { setOverrides(prev => ({ ...prev, [activeTokenMenu.idKey]: opt.type })); setActiveTokenMenu(null); }}
+                    className="flex flex-col items-center gap-1 p-2 rounded hover:bg-slate-50 transition-colors"
+                  >
+                    <div className={`w-6 h-6 rounded-sm ${opt.bg} border-b-2 ${opt.border}`}></div>
+                    <span className="text-[10px] text-slate-500 font-medium leading-none">{opt.label}</span>
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
